@@ -54,10 +54,10 @@ There's also a menu bar monitor with a low-disk warning and an optional weekly c
 ## Safety
 
 - **Nothing is removed until you press the button.** Each item has a checkbox, and only regenerable items are pre-selected. Xcode and developer caches that changed in the last two weeks aren't, because the next build would only fill them again; the row says when they were last used. Installers in Downloads are only pre-selected once they're two weeks old.
-- **Things that rebuild themselves are deleted straight away:** caches, logs, crash reports, browser data in Privacy, and build folders in Dev Cleanup (`node_modules`, Pods, `target` and so on, each with the command that restores it). Old simulators are removed with Xcode's own `simctl`.
+- **Things that rebuild themselves are deleted straight away:** caches, logs, crash reports, browser data in Privacy, and build folders in Dev Cleanup (`node_modules`, Pods, `target` and so on, each with the command that restores it). Old simulators are removed with Xcode's own `simctl`. A simulator system that's in use can't be selected, and Breeze asks before it deletes the last one a platform has.
 - **Everything else goes to the Trash:** installers, large files, duplicates, apps and their leftovers, Mail attachments, backups, launch agents and Python venvs (which are never pre-selected, since they may hold packages installed by hand). To send caches and browser data to the Trash as well, turn on Settings → "Always use the Trash".
 - **Your work is protected.** A built-in guard refuses macOS system folders, Keychains, SSH and GPG keys and iCloud Drive. IDE Local History (JetBrains and Android Studio keep it inside their cache folder) is kept when those caches are cleared.
-- macOS-critical caches (iCloud, HomeKit, CloudKit, Safari Safe Browsing and others) are never touched. Apple's own apps are excluded from the Uninstaller, and uninstalling one app never picks up a sibling's files (Chrome vs Chrome Canary).
+- macOS-critical caches (iCloud, HomeKit, CloudKit, Safari Safe Browsing and others) are never touched, and cache folders a running program has a live socket in are left out of the scan. Apple's own apps are excluded from the Uninstaller, and uninstalling one app never picks up a sibling's files (Chrome vs Chrome Canary).
 - **Running only stops things gracefully, and only after you confirm.** It uses each tool's own command (`simctl shutdown`, `colima stop`, `docker stop`, `gradle --stop`, `utmctl stop --request`), asks apps to quit the way ⌘Q does, and sends dev servers SIGTERM. Database containers are flagged and get 30 seconds to shut down cleanly. macOS's own processes, Finder, Claude and anything Claude started are never offered a Stop button. Without Full Disk Access, Running reads only the paths of things in Desktop, Documents and Downloads, never their contents, so it never triggers a privacy prompt.
 - Apps that are running are asked to quit before they're uninstalled or reset. If an app needs admin rights to remove, the Finder password prompt handles it. Emptying the Trash from the menu bar always asks first.
 
@@ -71,7 +71,7 @@ Sources/Breeze/
   Models/                    one @Observable model per module + scanners
   Views/                     SwiftUI screens and shared components
 Resources/                   Info.plist + icon
-Tests/BreezeTests/           what System Junk pre-selects (swift test)
+Tests/BreezeTests/           what System Junk pre-selects and leaves alone (swift test)
 build.sh                     compiles, bundles, signs and installs
 ```
 

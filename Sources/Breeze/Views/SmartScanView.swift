@@ -154,11 +154,7 @@ struct SmartScanView: View {
 
             Spacer(minLength: 8)
 
-            ActionBar(module: .smartScan, buttonTitle: "Clean", enabled: model.junk.totalSelected > 0, action: {
-                Task { await model.runSmartClean() }
-            }) {
-                SelectionSummary(amount: Fmt.bytes(model.junk.totalSelected), caption: "Junk selected for cleaning")
-            }
+            CleanJunkBar(junk: model.junk, module: .smartScan, caption: "Junk selected for cleaning") { await model.runSmartClean() }
         }
     }
 }

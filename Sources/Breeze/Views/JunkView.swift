@@ -101,11 +101,29 @@ private struct JunkResults: View {
                 .padding(.horizontal, 32)
             }
 
-            ActionBar(module: module, buttonTitle: "Clean", enabled: junk.totalSelected > 0, action: {
-                Task { await junk.clean() }
-            }) {
-                SelectionSummary(amount: Fmt.bytes(junk.totalSelected), caption: "\(junk.selectedCount) items selected")
-            }
+            CleanJunkBar(junk: junk, module: module, caption: "\(junk.selectedCount) items selected") { await junk.clean() }
+        }
+    }
+}
+
+/// The Clean button for junk, here and in Smart Scan. It asks first when a platform would lose its last simulator system.
+struct CleanJunkBar: View {
+    let junk: JunkModel
+    let module: Module
+    let caption: String
+    let clean: () async -> Void
+    @State private var confirm = false
+
+    var body: some View {
+        ActionBar(module: module, buttonTitle: "Clean", enabled: junk.totalSelected > 0, action: {
+            if junk.lastSystemWarning == nil { Task { await clean() } } else { confirm = true }
+        }) {
+            SelectionSummary(amount: Fmt.bytes(junk.totalSelected), caption: caption)
+        }
+        .confirmationDialog("Delete your last simulator system?", isPresented: $confirm) {
+            Button("Clean Anyway", role: .destructive) { Task { await clean() } }
+        } message: {
+            Text(junk.lastSystemWarning ?? "")
         }
     }
 }
@@ -122,7 +140,7 @@ private struct CategoryRow: View {
         HStack(spacing: 12) {
             RoundCheck(state: category.checkState, colors: Module.junk.colors)
                 .onTapGesture(perform: onToggle)
-                .opacity(category.items.isEmpty ? 0.3 : 1)
+                .opacity(category.items.allSatisfy(\.inUse) ? 0.3 : 1)
             GradientIcon(symbol: category.icon, colors: focused ? Module.junk.colors : [.white.opacity(0.16), .white.opacity(0.06)], size: 32)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
@@ -212,6 +230,7 @@ private struct JunkItemRow: View {
     var body: some View {
         HStack(spacing: 12) {
             RoundCheck(state: item.selected ? .on : .off, colors: Module.junk.colors, size: 18)
+                .opacity(item.inUse ? 0.3 : 1)
             FileIcon(url: item.url, size: 24)
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.label).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
