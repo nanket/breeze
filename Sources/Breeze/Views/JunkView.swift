@@ -60,8 +60,9 @@ private struct JunkResults: View {
 
     var body: some View {
         let junk = model.junk
+        let inUse = junk.categories.contains { $0.items.contains { $0.recentUse != nil } }
         VStack(spacing: 0) {
-            ModuleHeader(title: "System Junk", subtitle: "\(Fmt.bytes(junk.totalFound)) found. Everything safe is already selected.") {
+            ModuleHeader(title: "System Junk", subtitle: "\(Fmt.bytes(junk.totalFound)) found. Everything safe is already selected\(inUse ? ", except build caches you're still using" : "").") {
                 Button("Rescan") { Task { await junk.scan() } }.buttonStyle(PillButtonStyle())
             }
 
@@ -221,10 +222,15 @@ private struct JunkItemRow: View {
             if hover {
                 IconButton(symbol: "magnifyingglass", help: "Reveal in Finder") { Finder.reveal([item.url]) }
             }
-            Text(Fmt.bytes(item.size))
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.8))
-                .frame(width: 80, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(Fmt.bytes(item.size))
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.8))
+                if let used = item.recentUse {
+                    Text("Used \(Fmt.ago(used))").font(.system(size: 10)).foregroundStyle(Theme.faint).lineLimit(1)
+                }
+            }
+            .frame(minWidth: 80, alignment: .trailing)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 7)

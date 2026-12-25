@@ -53,7 +53,7 @@ There's also a menu bar monitor with a low-disk warning and an optional weekly c
 
 ## Safety
 
-- **Nothing is removed until you press the button.** Each item has a checkbox, and only regenerable items are pre-selected. Installers in Downloads are only pre-selected once they're two weeks old.
+- **Nothing is removed until you press the button.** Each item has a checkbox, and only regenerable items are pre-selected. Xcode and developer caches that changed in the last two weeks aren't, because the next build would only fill them again; the row says when they were last used. Installers in Downloads are only pre-selected once they're two weeks old.
 - **Things that rebuild themselves are deleted straight away:** caches, logs, crash reports, browser data in Privacy, and build folders in Dev Cleanup (`node_modules`, Pods, `target` and so on, each with the command that restores it). Old simulators are removed with Xcode's own `simctl`.
 - **Everything else goes to the Trash:** installers, large files, duplicates, apps and their leftovers, Mail attachments, backups, launch agents and Python venvs (which are never pre-selected, since they may hold packages installed by hand). To send caches and browser data to the Trash as well, turn on Settings → "Always use the Trash".
 - **Your work is protected.** A built-in guard refuses macOS system folders, Keychains, SSH and GPG keys and iCloud Drive. IDE Local History (JetBrains and Android Studio keep it inside their cache folder) is kept when those caches are cleared.
@@ -71,6 +71,7 @@ Sources/Breeze/
   Models/                    one @Observable model per module + scanners
   Views/                     SwiftUI screens and shared components
 Resources/                   Info.plist + icon
+Tests/BreezeTests/           what System Junk pre-selects (swift test)
 build.sh                     compiles, bundles, signs and installs
 ```
 
