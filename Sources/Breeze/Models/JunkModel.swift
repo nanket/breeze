@@ -9,6 +9,8 @@ struct JunkItem: Identifiable, Hashable, Sendable {
     /// When set, Breeze runs this tool (argv) instead of deleting `url` itself,
     /// e.g. `xcrun simctl delete <udid>` so Xcode's bookkeeping stays consistent.
     var removal: [String]? = nil
+    /// When a build cache was last used, if that's within two weeks. It then starts unticked and the row says when.
+    var recentUse: Date? = nil
 }
 
 struct JunkCategory: Identifiable, Sendable {
@@ -32,7 +34,12 @@ struct JunkCategory: Identifiable, Sendable {
 }
 
 struct JunkRule: Sendable {
-    struct Named: Sendable { let label: String; let path: String }
+    struct Named: Sendable {
+        let label: String
+        let path: String
+        /// A folder the tool writes to on every run, for caches it can use without changing them.
+        var activity: String? = nil
+    }
 
     enum Source: Sendable {
         /// Every child of the folder is its own removable item.
@@ -55,6 +62,8 @@ struct JunkRule: Sendable {
     let defaultOn: Bool
     let permanent: Bool
     var exclude: Set<String> = []
+    /// Build caches: one used in the last two weeks starts unticked, because the next build would only fill it again.
+    var keepRecent = false
 }
 
 enum JunkScanner {
@@ -96,7 +105,7 @@ enum JunkScanner {
             ),
             JunkRule(
                 id: "xcode", title: "Xcode Junk",
-                detail: "DerivedData, device support files, SwiftUI preview and simulator caches. Xcode regenerates them on the next build.",
+                detail: "DerivedData, device support files, SwiftUI preview and simulator caches. Xcode regenerates them on the next build. Ones that haven't changed in two weeks are pre-selected.",
                 icon: "hammer",
                 sources: [
                     .children("~/Library/Developer/Xcode/DerivedData"),
@@ -111,7 +120,7 @@ enum JunkScanner {
                         .init(label: "Playground simulators", path: "~/Library/Developer/XCPGDevices"),
                     ]),
                 ],
-                defaultOn: true, permanent: true
+                defaultOn: true, permanent: true, keepRecent: true
             ),
             JunkRule(
                 id: "simulators", title: "Old Simulators",
@@ -127,11 +136,11 @@ enum JunkScanner {
             ),
             JunkRule(
                 id: "dev", title: "Developer Caches",
-                detail: "Package-manager and editor caches. They're downloaded again the next time a project needs them.",
+                detail: "Package-manager and editor caches. They're downloaded again the next time a project needs them. Ones that haven't changed in two weeks are pre-selected.",
                 icon: "shippingbox",
                 sources: [.paths([
                     .init(label: "npm cache", path: "~/.npm/_cacache"),
-                    .init(label: "Gradle caches", path: "~/.gradle/caches"),
+                    .init(label: "Gradle caches", path: "~/.gradle/caches", activity: "~/.gradle/daemon"),
                     .init(label: "Homebrew downloads", path: "~/Library/Caches/Homebrew"),
                     .init(label: "CocoaPods cache", path: "~/Library/Caches/CocoaPods"),
                     .init(label: "pip cache", path: "~/Library/Caches/pip"),
@@ -149,7 +158,7 @@ enum JunkScanner {
                     .init(label: "VS Code extension downloads", path: "~/Library/Application Support/Code/CachedExtensionVSIXs"),
                     .init(label: "Cursor cache", path: "~/Library/Application Support/Cursor/Cache"),
                     .init(label: "Cursor cached data", path: "~/Library/Application Support/Cursor/CachedData"),
-                    .init(label: "Gradle wrapper downloads", path: "~/.gradle/wrapper/dists"),
+                    .init(label: "Gradle wrapper downloads", path: "~/.gradle/wrapper/dists", activity: "~/.gradle/daemon"),
                     .init(label: "pnpm store", path: "~/Library/pnpm/store"),
                     .init(label: "Bun cache", path: "~/.bun/install/cache"),
                     .init(label: "Cargo download cache", path: "~/.cargo/registry/cache"),
@@ -159,7 +168,7 @@ enum JunkScanner {
                     .init(label: "Expo schema cache", path: "~/.expo/schema-cache"),
                     .init(label: "Expo versions cache", path: "~/.expo/versions-cache"),
                 ])],
-                defaultOn: true, permanent: true
+                defaultOn: true, permanent: true, keepRecent: true
             ),
             JunkRule(
                 id: "installers", title: "Old Installers",
@@ -207,15 +216,27 @@ enum JunkScanner {
         }
     }
 
-    private static func scan(rule: JunkRule, progress: @escaping @Sendable (String) -> Void) -> JunkCategory {
+    /// The latest of `dates` if it's less than two weeks old, otherwise nil.
+    static func recentUse(_ dates: [Date?], now: Date = Date()) -> Date? {
+        guard let last = dates.compactMap({ $0 }).max(), last > now.addingTimeInterval(-14 * 86_400) else { return nil }
+        return last
+    }
+
+    static func scan(rule: JunkRule, progress: @escaping @Sendable (String) -> Void) -> JunkCategory {
         let fm = FileManager.default
         var items: [JunkItem] = []
         var denied = false
 
-        func add(_ url: URL, label: String, selected: Bool? = nil) {
+        func add(_ url: URL, label: String, selected: Bool? = nil, activity: String? = nil) {
             progress(Fmt.shortPath(url))
-            let s = FileSizer.size(of: url)
-            if s > 0 { items.append(JunkItem(url: url, label: label, size: s, selected: selected ?? rule.defaultOn)) }
+            let (s, changed) = FileSizer.sizeAndLastChange(of: url)
+            guard s > 0 else { return }
+            var recent: Date?
+            if rule.keepRecent {
+                let ran = activity.flatMap { FileSizer.sizeAndLastChange(of: URL(fileURLWithPath: $0.expandingTilde)).changed }
+                recent = recentUse([changed, ran])
+            }
+            items.append(JunkItem(url: url, label: label, size: s, selected: selected ?? (rule.defaultOn && recent == nil), recentUse: recent))
         }
 
         for source in rule.sources {
@@ -235,7 +256,7 @@ enum JunkScanner {
             case .paths(let named):
                 for n in named {
                     let url = URL(fileURLWithPath: n.path.expandingTilde)
-                    if fm.fileExists(atPath: url.path) { add(url, label: n.label) }
+                    if fm.fileExists(atPath: url.path) { add(url, label: n.label, activity: n.activity) }
                 }
             case .simulators:
                 items += Simulators.devices()

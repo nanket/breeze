@@ -49,7 +49,7 @@ extension String {
 
 enum FileSizer {
     static let keys: Set<URLResourceKey> = [
-        .isDirectoryKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey,
+        .isDirectoryKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .contentModificationDateKey,
     ]
 
     /// Mount points whose contents are already counted elsewhere (APFS firmlinks, other volumes).
@@ -62,17 +62,25 @@ enum FileSizer {
 
     /// Bytes on disk for a file or a whole folder tree. Never follows symlinks.
     /// Cooperatively stops when the surrounding Task is cancelled.
-    static func size(of url: URL) -> Int64 {
+    static func size(of url: URL) -> Int64 { sizeAndLastChange(of: url).size }
+
+    /// The same size, plus the newest change anywhere inside, from one pass over the tree.
+    static func sizeAndLastChange(of url: URL) -> (size: Int64, changed: Date?) {
+        var changed: Date?
+        // Archives can unpack files dated in the future, which say nothing about use.
+        func note(_ d: Date?) { if let d, d > (changed ?? .distantPast), d <= Date() { changed = d } }
+
         let v = try? url.resourceValues(forKeys: keys)
-        if v?.isSymbolicLink == true { return 0 }
-        guard v?.isDirectory == true else { return allocated(v) }
+        if v?.isSymbolicLink == true { return (0, nil) }
+        note(v?.contentModificationDate)
+        guard v?.isDirectory == true else { return (allocated(v), changed) }
 
         guard let e = FileManager.default.enumerator(
             at: url,
             includingPropertiesForKeys: Array(keys),
             options: [],
             errorHandler: { _, _ in true }
-        ) else { return 0 }
+        ) else { return (0, changed) }
 
         var total: Int64 = 0
         var n = 0
@@ -81,13 +89,14 @@ enum FileSizer {
             if n & 1023 == 0 && Task.isCancelled { break }
             let rv = try? u.resourceValues(forKeys: keys)
             if rv?.isSymbolicLink == true { continue }
+            note(rv?.contentModificationDate)
             if rv?.isDirectory == true {
                 if skipPaths.contains(u.path) { e.skipDescendants() }
                 continue
             }
             total += allocated(rv)
         }
-        return total
+        return (total, changed)
     }
 }
 
