@@ -658,20 +658,39 @@ enum RunningScanner {
         return out
     }
 
-    /// Paths of the files a process has open.
-    static func openFiles(_ pid: Int32) -> [String] {
+    /// The files, sockets and pipes a process has open.
+    private static func descriptors(_ pid: Int32) -> [proc_fdinfo] {
         let bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         guard bytes > 0 else { return [] }
         let count = Int(bytes) / MemoryLayout<proc_fdinfo>.stride
         var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: count)
         let got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &fds, bytes)
-        guard got > 0 else { return [] }
+        return Array(fds.prefix(Int(max(0, got)) / MemoryLayout<proc_fdinfo>.stride))
+    }
+
+    /// Paths of the files a process has open.
+    static func openFiles(_ pid: Int32) -> [String] {
         var out: [String] = []
-        for fd in fds.prefix(Int(got) / MemoryLayout<proc_fdinfo>.stride) where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
+        for fd in descriptors(pid) where fd.proc_fdtype == UInt32(PROX_FDTYPE_VNODE) {
             var info = vnode_fdinfowithpath()
             let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)
             if proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, size) == size {
                 out.append(cString(info.pvip.vip_path))
+            }
+        }
+        return out
+    }
+
+    /// Paths of the Unix sockets this user's running programs answer on.
+    static func liveSockets() -> [String] {
+        var out: [String] = []
+        for pid in allPIDs() {
+            for fd in descriptors(pid) where fd.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
+                var info = socket_fdinfo()
+                let size = Int32(MemoryLayout<socket_fdinfo>.size)
+                guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &info, size) == size, info.psi.soi_kind == Int32(SOCKINFO_UN) else { continue }
+                let path = cString(info.psi.soi_proto.pri_un.unsi_addr.ua_sun.sun_path)
+                if !path.isEmpty { out.append(path) }
             }
         }
         return out

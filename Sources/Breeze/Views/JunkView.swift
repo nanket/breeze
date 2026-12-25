@@ -60,8 +60,9 @@ private struct JunkResults: View {
 
     var body: some View {
         let junk = model.junk
+        let inUse = junk.categories.contains { $0.items.contains { $0.recentUse != nil } }
         VStack(spacing: 0) {
-            ModuleHeader(title: "System Junk", subtitle: "\(Fmt.bytes(junk.totalFound)) found. Everything safe is already selected.") {
+            ModuleHeader(title: "System Junk", subtitle: "\(Fmt.bytes(junk.totalFound)) found. Everything safe is already selected\(inUse ? ", except build caches you're still using" : "").") {
                 Button("Rescan") { Task { await junk.scan() } }.buttonStyle(PillButtonStyle())
             }
 
@@ -100,11 +101,29 @@ private struct JunkResults: View {
                 .padding(.horizontal, 32)
             }
 
-            ActionBar(module: module, buttonTitle: "Clean", enabled: junk.totalSelected > 0, action: {
-                Task { await junk.clean() }
-            }) {
-                SelectionSummary(amount: Fmt.bytes(junk.totalSelected), caption: "\(junk.selectedCount) items selected")
-            }
+            CleanJunkBar(junk: junk, module: module, caption: "\(junk.selectedCount) items selected") { await junk.clean() }
+        }
+    }
+}
+
+/// The Clean button for junk, here and in Smart Scan. It asks first when a platform would lose its last simulator system.
+struct CleanJunkBar: View {
+    let junk: JunkModel
+    let module: Module
+    let caption: String
+    let clean: () async -> Void
+    @State private var confirm = false
+
+    var body: some View {
+        ActionBar(module: module, buttonTitle: "Clean", enabled: junk.totalSelected > 0, action: {
+            if junk.lastSystemWarning == nil { Task { await clean() } } else { confirm = true }
+        }) {
+            SelectionSummary(amount: Fmt.bytes(junk.totalSelected), caption: caption)
+        }
+        .confirmationDialog("Delete your last simulator system?", isPresented: $confirm) {
+            Button("Clean Anyway", role: .destructive) { Task { await clean() } }
+        } message: {
+            Text(junk.lastSystemWarning ?? "")
         }
     }
 }
@@ -121,7 +140,7 @@ private struct CategoryRow: View {
         HStack(spacing: 12) {
             RoundCheck(state: category.checkState, colors: Module.junk.colors)
                 .onTapGesture(perform: onToggle)
-                .opacity(category.items.isEmpty ? 0.3 : 1)
+                .opacity(category.items.allSatisfy(\.inUse) ? 0.3 : 1)
             GradientIcon(symbol: category.icon, colors: focused ? Module.junk.colors : [.white.opacity(0.16), .white.opacity(0.06)], size: 32)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
@@ -211,6 +230,7 @@ private struct JunkItemRow: View {
     var body: some View {
         HStack(spacing: 12) {
             RoundCheck(state: item.selected ? .on : .off, colors: Module.junk.colors, size: 18)
+                .opacity(item.inUse ? 0.3 : 1)
             FileIcon(url: item.url, size: 24)
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.label).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
@@ -221,10 +241,15 @@ private struct JunkItemRow: View {
             if hover {
                 IconButton(symbol: "magnifyingglass", help: "Reveal in Finder") { Finder.reveal([item.url]) }
             }
-            Text(Fmt.bytes(item.size))
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.8))
-                .frame(width: 80, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(Fmt.bytes(item.size))
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.8))
+                if let used = item.recentUse {
+                    Text("Used \(Fmt.ago(used))").font(.system(size: 10)).foregroundStyle(Theme.faint).lineLimit(1)
+                }
+            }
+            .frame(minWidth: 80, alignment: .trailing)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 7)

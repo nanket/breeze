@@ -9,6 +9,13 @@ struct JunkItem: Identifiable, Hashable, Sendable {
     /// When set, Breeze runs this tool (argv) instead of deleting `url` itself,
     /// e.g. `xcrun simctl delete <udid>` so Xcode's bookkeeping stays consistent.
     var removal: [String]? = nil
+    /// When a build cache was last used, if that's within two weeks. It then starts unticked and the row says when.
+    var recentUse: Date? = nil
+    /// Set on simulator systems: the platform ("iOS") and the name its simulators know it by ("…SimRuntime.iOS-17-2").
+    var platform: String? = nil
+    var system: String? = nil
+    /// One of the system's simulators is running, so the row can't be ticked.
+    var inUse = false
 }
 
 struct JunkCategory: Identifiable, Sendable {
@@ -27,12 +34,17 @@ struct JunkCategory: Identifiable, Sendable {
     var checkState: CheckState {
         let n = selectedCount
         if n == 0 { return .off }
-        return n == items.count ? .on : .mixed
+        return n == items.filter { !$0.inUse }.count ? .on : .mixed
     }
 }
 
 struct JunkRule: Sendable {
-    struct Named: Sendable { let label: String; let path: String }
+    struct Named: Sendable {
+        let label: String
+        let path: String
+        /// A folder the tool writes to on every run, for caches it can use without changing them.
+        var activity: String? = nil
+    }
 
     enum Source: Sendable {
         /// Every child of the folder is its own removable item.
@@ -55,6 +67,8 @@ struct JunkRule: Sendable {
     let defaultOn: Bool
     let permanent: Bool
     var exclude: Set<String> = []
+    /// Build caches: one used in the last two weeks starts unticked, because the next build would only fill it again.
+    var keepRecent = false
 }
 
 enum JunkScanner {
@@ -72,6 +86,12 @@ enum JunkScanner {
         "com.apple.passd", "com.apple.parsecd", "com.apple.siri.media-indexer", "GeoServices",
         Bundle.main.bundleIdentifier ?? "app.breeze.cleaner", ".localized", ".DS_Store",
     ]
+
+    /// What in `folder` a running program has a live socket in. Deleting that cuts the program off until it restarts.
+    static func inUse(in folder: String, sockets: [String]) -> Set<String> {
+        let prefix = folder.expandingTilde + "/"
+        return Set(sockets.filter { $0.hasPrefix(prefix) }.compactMap { $0.dropFirst(prefix.count).split(separator: "/").first.map(String.init) })
+    }
 
     static var rules: [JunkRule] {
         [
@@ -96,7 +116,7 @@ enum JunkScanner {
             ),
             JunkRule(
                 id: "xcode", title: "Xcode Junk",
-                detail: "DerivedData, device support files, SwiftUI preview and simulator caches. Xcode regenerates them on the next build.",
+                detail: "DerivedData, device support files, SwiftUI preview and simulator caches. Xcode regenerates them on the next build. Ones that haven't changed in two weeks are pre-selected.",
                 icon: "hammer",
                 sources: [
                     .children("~/Library/Developer/Xcode/DerivedData"),
@@ -111,7 +131,7 @@ enum JunkScanner {
                         .init(label: "Playground simulators", path: "~/Library/Developer/XCPGDevices"),
                     ]),
                 ],
-                defaultOn: true, permanent: true
+                defaultOn: true, permanent: true, keepRecent: true
             ),
             JunkRule(
                 id: "simulators", title: "Old Simulators",
@@ -121,17 +141,17 @@ enum JunkScanner {
             ),
             JunkRule(
                 id: "runtimes", title: "Simulator Runtimes",
-                detail: "Complete iOS, watchOS, tvOS and visionOS simulator systems, often 5–10 GB each. Older ones you haven't used in 90 days are pre-selected. Xcode can download any of them again from Settings → Components.",
+                detail: "Complete iOS, watchOS, tvOS and visionOS simulator systems, often 5–10 GB each. Older ones you haven't used in 90 days are pre-selected, and ones with a simulator running can't be selected. Xcode can download any of them again from Settings → Components.",
                 icon: "square.stack.3d.down.right", sources: [.simRuntimes],
                 defaultOn: false, permanent: true
             ),
             JunkRule(
                 id: "dev", title: "Developer Caches",
-                detail: "Package-manager and editor caches. They're downloaded again the next time a project needs them.",
+                detail: "Package-manager and editor caches. They're downloaded again the next time a project needs them. Ones that haven't changed in two weeks are pre-selected.",
                 icon: "shippingbox",
                 sources: [.paths([
                     .init(label: "npm cache", path: "~/.npm/_cacache"),
-                    .init(label: "Gradle caches", path: "~/.gradle/caches"),
+                    .init(label: "Gradle caches", path: "~/.gradle/caches", activity: "~/.gradle/daemon"),
                     .init(label: "Homebrew downloads", path: "~/Library/Caches/Homebrew"),
                     .init(label: "CocoaPods cache", path: "~/Library/Caches/CocoaPods"),
                     .init(label: "pip cache", path: "~/Library/Caches/pip"),
@@ -149,7 +169,7 @@ enum JunkScanner {
                     .init(label: "VS Code extension downloads", path: "~/Library/Application Support/Code/CachedExtensionVSIXs"),
                     .init(label: "Cursor cache", path: "~/Library/Application Support/Cursor/Cache"),
                     .init(label: "Cursor cached data", path: "~/Library/Application Support/Cursor/CachedData"),
-                    .init(label: "Gradle wrapper downloads", path: "~/.gradle/wrapper/dists"),
+                    .init(label: "Gradle wrapper downloads", path: "~/.gradle/wrapper/dists", activity: "~/.gradle/daemon"),
                     .init(label: "pnpm store", path: "~/Library/pnpm/store"),
                     .init(label: "Bun cache", path: "~/.bun/install/cache"),
                     .init(label: "Cargo download cache", path: "~/.cargo/registry/cache"),
@@ -159,7 +179,7 @@ enum JunkScanner {
                     .init(label: "Expo schema cache", path: "~/.expo/schema-cache"),
                     .init(label: "Expo versions cache", path: "~/.expo/versions-cache"),
                 ])],
-                defaultOn: true, permanent: true
+                defaultOn: true, permanent: true, keepRecent: true
             ),
             JunkRule(
                 id: "installers", title: "Old Installers",
@@ -197,9 +217,10 @@ enum JunkScanner {
     }
 
     static func scan(progress: @escaping @Sendable (String) -> Void) async -> [JunkCategory] {
-        await withTaskGroup(of: (Int, JunkCategory).self) { group in
+        let sockets = RunningScanner.liveSockets()
+        return await withTaskGroup(of: (Int, JunkCategory).self) { group in
             for (i, rule) in rules.enumerated() {
-                group.addTask { (i, scan(rule: rule, progress: progress)) }
+                group.addTask { (i, scan(rule: rule, sockets: sockets, progress: progress)) }
             }
             var out: [(Int, JunkCategory)] = []
             for await r in group { out.append(r) }
@@ -207,15 +228,27 @@ enum JunkScanner {
         }
     }
 
-    private static func scan(rule: JunkRule, progress: @escaping @Sendable (String) -> Void) -> JunkCategory {
+    /// The latest of `dates` if it's less than two weeks old, otherwise nil.
+    static func recentUse(_ dates: [Date?], now: Date = Date()) -> Date? {
+        guard let last = dates.compactMap({ $0 }).max(), last > now.addingTimeInterval(-14 * 86_400) else { return nil }
+        return last
+    }
+
+    static func scan(rule: JunkRule, sockets: [String] = RunningScanner.liveSockets(), progress: @escaping @Sendable (String) -> Void) -> JunkCategory {
         let fm = FileManager.default
         var items: [JunkItem] = []
         var denied = false
 
-        func add(_ url: URL, label: String, selected: Bool? = nil) {
+        func add(_ url: URL, label: String, selected: Bool? = nil, activity: String? = nil) {
             progress(Fmt.shortPath(url))
-            let s = FileSizer.size(of: url)
-            if s > 0 { items.append(JunkItem(url: url, label: label, size: s, selected: selected ?? rule.defaultOn)) }
+            let (s, changed) = FileSizer.sizeAndLastChange(of: url)
+            guard s > 0 else { return }
+            var recent: Date?
+            if rule.keepRecent {
+                let ran = activity.flatMap { FileSizer.sizeAndLastChange(of: URL(fileURLWithPath: $0.expandingTilde)).changed }
+                recent = recentUse([changed, ran])
+            }
+            items.append(JunkItem(url: url, label: label, size: s, selected: selected ?? (rule.defaultOn && recent == nil), recentUse: recent))
         }
 
         for source in rule.sources {
@@ -225,7 +258,7 @@ enum JunkScanner {
                 guard fm.fileExists(atPath: dir.path) else { continue }
                 do {
                     let kids = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [])
-                    let excluded = Set(rule.exclude.map { $0.lowercased() })
+                    let excluded = Set(rule.exclude.union(inUse(in: p, sockets: sockets)).map { $0.lowercased() })
                     for k in kids where !excluded.contains(k.lastPathComponent.lowercased()) {
                         add(k, label: k.lastPathComponent)
                     }
@@ -233,9 +266,9 @@ enum JunkScanner {
                     denied = true
                 }
             case .paths(let named):
-                for n in named {
+                for n in named where inUse(in: n.path, sockets: sockets).isEmpty {
                     let url = URL(fileURLWithPath: n.path.expandingTilde)
-                    if fm.fileExists(atPath: url.path) { add(url, label: n.label) }
+                    if fm.fileExists(atPath: url.path) { add(url, label: n.label, activity: n.activity) }
                 }
             case .simulators:
                 items += Simulators.devices()
@@ -316,9 +349,31 @@ enum Simulators {
         return out
     }
 
+    /// The systems a simulator is running on, including the ones Xcode keeps apart for parallel tests, previews, storyboards and playgrounds.
+    static func systemsInUse() -> Set<String> {
+        [[], ["--set", "testing"], ["--set", "previews"], ["--set", "interfacebuilder"], ["--set", "playgrounds"]].reduce(into: []) { found, set in
+            if let root = json(set + ["list", "devices", "-j"]) as? [String: Any] { found.formUnion(systemsInUse(root)) }
+        }
+    }
+
+    /// Anything but "Shutdown" counts, so a simulator that's still starting does too.
+    static func systemsInUse(_ root: [String: Any]) -> Set<String> {
+        let devices = root["devices"] as? [String: [[String: Any]]] ?? [:]
+        return Set(devices.filter { $0.value.contains { $0["state"] as? String != "Shutdown" } }.keys)
+    }
+
+    /// Simulators tied to one build of a system list it with a suffix, like "…iOS-17-2.pinnedToBuild.21C62".
+    static func isInUse(_ system: String, _ inUse: Set<String>) -> Bool {
+        inUse.contains { $0 == system || $0.hasPrefix(system + ".") }
+    }
+
     static func runtimes() -> [JunkItem] {
-        guard let root = json(["runtime", "list", "-j"]) as? [String: [String: Any]] else { return [] }
-        struct RT { let id: String; let platform: String; let version: String; let size: Int64; let path: String; let lastUsed: Date? }
+        guard let root = json(["runtime", "list", "-j"]) as? [String: [String: Any]], !root.isEmpty else { return [] }
+        return runtimes(root, inUse: systemsInUse())
+    }
+
+    static func runtimes(_ root: [String: [String: Any]], inUse: Set<String>) -> [JunkItem] {
+        struct RT { let id: String; let platform: String; let system: String?; let version: String; let size: Int64; let path: String; let lastUsed: Date? }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let isoPlain = ISO8601DateFormatter()
@@ -334,7 +389,7 @@ enum Simulators {
                 : platformID.contains("xr") ? "visionOS" : "Simulator"
             let size = (r["sizeBytes"] as? NSNumber)?.int64Value ?? 0
             let lastUsed = (r["lastUsedAt"] as? String).flatMap { iso.date(from: $0) ?? isoPlain.date(from: $0) }
-            list.append(RT(id: id, platform: platform, version: version, size: size,
+            list.append(RT(id: id, platform: platform, system: r["runtimeIdentifier"] as? String, version: version, size: size,
                            path: r["path"] as? String ?? "/Library/Developer/CoreSimulator/Volumes/\(id)", lastUsed: lastUsed))
         }
         var newest: [String: String] = [:]
@@ -345,10 +400,12 @@ enum Simulators {
         return list.map { rt in
             let isNewest = newest[rt.platform] == rt.version
             let unused = (rt.lastUsed ?? .distantPast) < stale
-            let note = isNewest ? "newest" : (rt.lastUsed.map { "last used \(Fmt.ago($0))" } ?? "never used")
+            let busy = rt.system.map { isInUse($0, inUse) } ?? false
+            let note = busy ? "in use now" : isNewest ? "newest" : (rt.lastUsed.map { "last used \(Fmt.ago($0))" } ?? "never used")
             return JunkItem(url: URL(fileURLWithPath: rt.path), label: "\(rt.platform) \(rt.version) simulator (\(note))",
-                            size: rt.size, selected: !isNewest && unused,
-                            removal: ["/usr/bin/xcrun", "simctl", "runtime", "delete", rt.id])
+                            size: rt.size, selected: !isNewest && unused && !busy,
+                            removal: ["/usr/bin/xcrun", "simctl", "runtime", "delete", rt.id],
+                            platform: rt.platform, system: rt.system, inUse: busy)
         }
     }
 
@@ -358,7 +415,9 @@ enum Simulators {
         var records: [CleanRecord] = []
         for item in items {
             guard let cmd = item.removal, let tool = cmd.first else { continue }
-            let res = Shell.exec(tool, Array(cmd.dropFirst()))
+            // simctl won't erase a running simulator, but it does delete the whole system under one. So look again right before.
+            let busy = item.system.map { isInUse($0, systemsInUse()) } ?? false
+            let res = busy ? (ok: false, output: "Booted") : Shell.exec(tool, Array(cmd.dropFirst()))
             if res.ok {
                 r.freed += item.size
                 r.removed += 1
@@ -391,6 +450,15 @@ final class JunkModel {
 
     var focused: JunkCategory? {
         categories.first { $0.id == focusedID } ?? categories.first
+    }
+
+    /// What to say before cleaning when every simulator system of a platform is ticked. Nil when there's nothing to ask.
+    var lastSystemWarning: String? {
+        let systems = Dictionary(grouping: categories.flatMap(\.items).filter { $0.platform != nil }) { $0.platform ?? "" }
+        let lines = systems.filter { $0.value.allSatisfy(\.selected) }.sorted { $0.key < $1.key }.map { platform, all in
+            "\(platform) simulators won't open until Xcode downloads a system again (about \(Fmt.bytes(all.map(\.size).max() ?? 0)))."
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
 
     func scan() async {
@@ -488,13 +556,13 @@ final class JunkModel {
     func toggleCategory(_ id: String) {
         guard let i = categories.firstIndex(where: { $0.id == id }) else { return }
         let newValue = categories[i].checkState != .on
-        for j in categories[i].items.indices { categories[i].items[j].selected = newValue }
+        for j in categories[i].items.indices where !categories[i].items[j].inUse { categories[i].items[j].selected = newValue }
         SoundFX.shared.play(.tap)
     }
 
     func toggleItem(category id: String, item: URL) {
         guard let i = categories.firstIndex(where: { $0.id == id }),
-              let j = categories[i].items.firstIndex(where: { $0.url == item }) else { return }
+              let j = categories[i].items.firstIndex(where: { $0.url == item && !$0.inUse }) else { return }
         categories[i].items[j].selected.toggle()
         SoundFX.shared.play(.tap)
     }
